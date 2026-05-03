@@ -6,7 +6,6 @@ use nbformat::v4::Output;
 use reqwest::Client as HttpClient;
 use serde::Deserialize;
 use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
-use url::Url;
 use yrs::encoding::varint::VarInt;
 use yrs::encoding::write::Write;
 use yrs::types::ToJson;
@@ -139,32 +138,22 @@ impl YDocClient {
 
     /// Build WebSocket URL for Y.js room
     fn build_room_ws_url(server_url: &str, file_id: &str, token: &str) -> Result<String> {
-        // Parse base URL to extract host and port
-        let base_url = Url::parse(server_url).context("Invalid server URL")?;
-
-        let host = base_url
-            .host_str()
-            .ok_or_else(|| anyhow::anyhow!("No host in server URL"))?;
-
-        let port = base_url.port().unwrap_or(if base_url.scheme() == "https" {
-            443
+        // Swap http(s) -> ws(s) but preserve any base path (e.g. JupyterHub's
+        // `/user/<name>/` prefix). Reconstructing from host+port alone drops
+        // that prefix and breaks against any reverse-proxied server.
+        let trimmed = server_url.trim_end_matches('/');
+        let ws_base = if let Some(rest) = trimmed.strip_prefix("https://") {
+            format!("wss://{}", rest)
+        } else if let Some(rest) = trimmed.strip_prefix("http://") {
+            format!("ws://{}", rest)
         } else {
-            8888
-        });
-
-        // Build WebSocket URL with json:notebook: prefix
-        let ws_scheme = if base_url.scheme() == "https" {
-            "wss"
-        } else {
-            "ws"
+            anyhow::bail!("Server URL must start with http:// or https://: {}", server_url);
         };
 
-        let ws_url = format!(
-            "{}://{}:{}/api/collaboration/room/json:notebook:{}?token={}",
-            ws_scheme, host, port, file_id, token
-        );
-
-        Ok(ws_url)
+        Ok(format!(
+            "{}/api/collaboration/room/json:notebook:{}?token={}",
+            ws_base, file_id, token
+        ))
     }
 
     /// Perform Y.js sync protocol handshake
